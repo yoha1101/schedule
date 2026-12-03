@@ -227,7 +227,10 @@ let roleReady = false;
 let mode = 'rider';
 let selFM = FMS[0];
 let fmY = 2026, fmM = 11, ovY = 2026, ovM = 11;
-let openSlots = {}, bookings = {};
+let openSlots = {}, bookings = {}, resorts = {};
+let lastResort = '';
+try { lastResort = localStorage.getItem('lastResort') || ''; } catch (e) {}
+const esc = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 async function api(action, data = {}) {
   // text/plain 으로 보내야 Apps Script가 CORS 사전요청 없이 받는다
@@ -260,6 +263,7 @@ async function loadData() {
   const out = await api('list');
   openSlots = {};
   out.openSlots.forEach(k => { openSlots[k] = true; });
+  resorts = out.resorts || {};
   bookings = out.bookings;
   if (!roleReady) {
     isAdmin = out.role === 'admin';
@@ -369,8 +373,10 @@ function renderFilmmaker() {
   document.getElementById('fm-cal').innerHTML = buildCal(fmY, fmM, ds => {
     return ['오전', '오후'].map(t => {
       const k = sk(selFM, ds, t), b = bookings[k], isOpen = openSlots[k];
-      const tc = t==='오전'?'am':'pm'; if (b) return `<div class="slot booked ${tc}" onclick="fmBooked('${selFM}','${ds}','${t}')">${t}: ${b.name} <span class="slot-hint">📞</span></div>`;
-      if (isOpen) return `<div class="slot fm-open ${tc}" onclick="toggleSlot('${selFM}','${ds}','${t}')">${t} <span class="slot-hint">열림</span></div>`;
+      const tc = t==='오전'?'am':'pm';
+      const rs = resorts[k] ? ` · ${esc(resorts[k])}` : '';
+      if (b) return `<div class="slot booked ${tc}" onclick="fmBooked('${selFM}','${ds}','${t}')">${t}${rs}: ${b.name} <span class="slot-hint">📞</span></div>`;
+      if (isOpen) return `<div class="slot fm-open ${tc}" onclick="toggleSlot('${selFM}','${ds}','${t}')">${t}${rs} <span class="slot-hint">열림</span></div>`;
       return `<div class="slot fm-closed ${tc}" onclick="toggleSlot('${selFM}','${ds}','${t}')">${t} <span class="slot-hint">+</span></div>`;
     }).join('');
   });
@@ -387,7 +393,7 @@ function renderOverview() {
         if (!isOpen) return;
         const tc2 = t==='오전'?'am':'pm';
         const timeLabel = t==='오전'?'오전':'오후';
-        const fmShort = fm.split(' ')[0];
+        const fmShort = fm.split(' ')[0] + (resorts[k] ? ` · ${esc(resorts[k])}` : '');
         if (b) h += `<div class="slot ov-booked ${tc2}"><span class="slot-time">${timeLabel} ${fmShort}</span><span class="slot-name">${b.name}</span></div>`;
         else h += `<div class="slot ov-open ${tc2}" onclick="riderBook('${fm}','${ds}','${t}')"><span class="slot-time">${timeLabel} ${fmShort}</span><span class="slot-hint">신청하기</span></div>`;
       });
@@ -416,6 +422,7 @@ function renderSummary() {
     <tr>
       <td><span class="date-val">${r.date.slice(5).replace('-','/')}</span></td>
       <td><span class="time-badge">${r.time}</span></td>
+      <td>${esc(resorts[sk(selFM, r.date, r.time)] || '-')}</td>
       <td>${r.name}</td>
       <td><span class="phone-val">${r.phone}</span></td>
     </tr>`).join('');
@@ -427,7 +434,7 @@ function renderSummary() {
       </div>
       <div class="summary-table-wrap">
         <table class="summary-table">
-          <thead><tr><th>날짜</th><th>시간</th><th>이름</th><th>전화번호</th></tr></thead>
+          <thead><tr><th>날짜</th><th>시간</th><th>스키장</th><th>이름</th><th>전화번호</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
@@ -441,15 +448,54 @@ window.toggleSlot = async function(fm, ds, t) {
   const k = sk(fm, ds, t);
   if (bookings[k]) { toggling = false; fmBooked(fm, ds, t); return; }
   toggling = false;
+  const isOpen = !!openSlots[k];
+  showModal(`
+    <h3>${fm} 필르머 — ${ds} ${t}</h3>
+    <p class="sub">${isOpen ? '열어둔 일정이에요. 스키장을 고치거나 닫을 수 있어요' : '촬영할 스키장을 적고 열어주세요'}</p>
+    <input type="text" id="s-resort" maxlength="30" placeholder="스키장 (예: 하이원, 용평)" value="${esc(isOpen ? (resorts[k] || '') : lastResort)}" />
+    <div class="modal-btns">
+      ${isOpen
+        ? `<button class="btn-danger" onclick="closeSlot('${fm}','${ds}','${t}')">일정 닫기</button>
+           <button class="btn-success" onclick="saveResort('${fm}','${ds}','${t}')">저장</button>`
+        : `<button onclick="closeModal()">취소</button>
+           <button class="btn-success" onclick="openSlot('${fm}','${ds}','${t}')">열기</button>`}
+    </div>`);
+  setTimeout(() => { const i = document.getElementById('s-resort'); if (i) { i.focus(); i.select(); } }, 50);
+}
+
+function readResort() {
+  const el = document.getElementById('s-resort');
+  const v = el ? el.value.trim() : '';
+  if (v) { lastResort = v; try { localStorage.setItem('lastResort', v); } catch (e) {} }
+  return v;
+}
+
+window.openSlot = async function(fm, ds, t) {
+  const k = sk(fm, ds, t), resort = readResort();
+  closeModal();
   // 화면을 먼저 바꾸고, 서버 결과로 다시 맞춘다
-  const wasOpen = !!openSlots[k];
-  if (wasOpen) delete openSlots[k]; else openSlots[k] = true;
+  openSlots[k] = true; if (resort) resorts[k] = resort;
   renderAll();
-  try {
-    await api('toggleSlot', { fm, date: ds, time: t });
-  } catch (e) {
-    showToast(ERROR_TEXT[e.message] || '저장하지 못했어요');
-  }
+  try { await api('toggleSlot', { fm, date: ds, time: t, resort }); }
+  catch (e) { showToast(ERROR_TEXT[e.message] || '저장하지 못했어요'); }
+  loadData().catch(console.error);
+}
+
+window.saveResort = async function(fm, ds, t) {
+  const k = sk(fm, ds, t), resort = readResort();
+  closeModal();
+  resorts[k] = resort; renderAll();
+  try { await api('setResort', { fm, date: ds, time: t, resort }); showToast('저장했어요'); }
+  catch (e) { showToast(ERROR_TEXT[e.message] || '저장하지 못했어요'); }
+  loadData().catch(console.error);
+}
+
+window.closeSlot = async function(fm, ds, t) {
+  const k = sk(fm, ds, t);
+  closeModal();
+  delete openSlots[k]; renderAll();
+  try { await api('toggleSlot', { fm, date: ds, time: t }); }
+  catch (e) { showToast(ERROR_TEXT[e.message] || '저장하지 못했어요'); }
   loadData().catch(console.error);
 }
 
@@ -459,6 +505,7 @@ window.fmBooked = function(fm, ds, t) {
     <h3>${fm} 필르머 — ${ds} ${t}</h3>
     <p class="sub">라이더 예약 정보</p>
     <div class="detail-card">
+      <div class="detail-row"><span class="detail-label">스키장</span><span class="detail-val">${esc(resorts[sk(fm, ds, t)] || '-')}</span></div>
       <div class="detail-row"><span class="detail-label">이름</span><span class="detail-val">${b.name}</span></div>
       <div class="detail-row"><span class="detail-label">전화번호</span><span class="detail-val" style="color:var(--green)">${b.phone}</span></div>
     </div>
@@ -482,7 +529,7 @@ window.cancelBook = async function(fm, ds, t) {
 window.riderBook = function(fm, ds, t) {
   showModal(`
     <h3>${fm} 필르머 — ${ds} ${t}</h3>
-    <p class="sub">이름과 전화번호를 입력하세요</p>
+    <p class="sub">${resorts[sk(fm, ds, t)] ? `스키장: ${esc(resorts[sk(fm, ds, t)])} · ` : ''}이름과 전화번호를 입력하세요</p>
     <input type="text" id="r-name" placeholder="이름" />
     <input type="tel" id="r-phone" placeholder="전화번호 (예: 010-1234-5678)" />
     <div class="modal-btns">

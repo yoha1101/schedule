@@ -22,7 +22,7 @@ const PASSWORDS = {
   admin: 'admin',
 };
 
-const SLOT_HEADERS = ['key', 'fm', 'date', 'time', 'updatedAt'];
+const SLOT_HEADERS = ['key', 'fm', 'date', 'time', 'updatedAt', 'resort'];
 const BOOKING_HEADERS = ['key', 'fm', 'date', 'time', 'name', 'phone', 'createdAt'];
 
 function doGet(e) {
@@ -47,6 +47,8 @@ function handle_(p) {
         return json_(list_(who));
       case 'toggleSlot':
         return json_(toggleSlot_(who, p));
+      case 'setResort':
+        return json_(setResort_(who, p));
       case 'book':
         return json_(book_(p));
       case 'cancel':
@@ -73,7 +75,12 @@ function canManage_(who, fm) {
 
 // ── 읽기 ──────────────────────────────────────────────
 function list_(who) {
-  const openSlots = rows_(sheet_('openSlots', SLOT_HEADERS)).map((r) => r.key);
+  const slotRows = rows_(sheet_('openSlots', SLOT_HEADERS));
+  const openSlots = slotRows.map((r) => r.key);
+  const resorts = {};
+  slotRows.forEach((r) => {
+    if (r.resort) resorts[r.key] = r.resort;
+  });
   const bookings = {};
   rows_(sheet_('bookings', BOOKING_HEADERS)).forEach((r) => {
     const showPhone = canManage_(who, r.fm);
@@ -85,7 +92,7 @@ function list_(who) {
       phone: showPhone ? r.phone : '',
     };
   });
-  return { ok: true, role: who.role, fm: who.fm, openSlots, bookings };
+  return { ok: true, role: who.role, fm: who.fm, openSlots, resorts, bookings };
 }
 
 // ── 쓰기 ──────────────────────────────────────────────
@@ -100,8 +107,20 @@ function toggleSlot_(who, p) {
       sh.deleteRow(row);
       return { ok: true, open: false };
     }
-    sh.appendRow([key, p.fm, "'" + p.date, p.time, new Date()]);
+    sh.appendRow([key, p.fm, "'" + p.date, p.time, new Date(), clean_(p.resort, 30)]);
     return { ok: true, open: true };
+  });
+}
+
+// 이미 열어둔 일정의 스키장만 바꾼다
+function setResort_(who, p) {
+  if (!canManage_(who, p.fm)) return { ok: false, error: 'forbidden' };
+  return withLock_(() => {
+    const sh = sheet_('openSlots', SLOT_HEADERS);
+    const row = findRow_(sh, slotKey_(p.fm, p.date, p.time));
+    if (!row) return { ok: false, error: 'slot_closed' };
+    sh.getRange(row, SLOT_HEADERS.indexOf('resort') + 1).setValue(clean_(p.resort, 30));
+    return { ok: true };
   });
 }
 
@@ -147,6 +166,11 @@ function sheet_(name, headers) {
     sh.appendRow(headers);
     sh.setFrozenRows(1);
   }
+  // 예전에 만든 시트에 새 칸(예: resort)이 없으면 머리글을 채워 넣는다
+  const current = sh.getRange(1, 1, 1, headers.length).getDisplayValues()[0];
+  headers.forEach((h, i) => {
+    if (current[i] !== h) sh.getRange(1, i + 1).setValue(h);
+  });
   return sh;
 }
 
