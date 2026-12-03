@@ -163,24 +163,6 @@
     <div class="season-badge">2026.11 — 2027.03</div>
   </header>
 
-  <!-- Firebase 설정 안내 (처음 한 번만) -->
-  <div id="setup-section" style="display:none;">
-    <div class="setup-guide">
-      <h2>🔥 Firebase 연결 설정</h2>
-      <p>실시간 데이터 저장을 위해 Firebase 프로젝트 정보를 입력해 주세요. 한 번만 입력하면 브라우저에 저장돼요.</p>
-      <div class="setup-steps">
-        1. <a href="https://console.firebase.google.com" target="_blank">console.firebase.google.com</a> 접속<br>
-        2. 프로젝트 만들기 → 앱 추가(웹) → 설정값 복사<br>
-        3. Firestore Database → 만들기 → 테스트 모드로 시작<br>
-        4. 아래에 값 입력 후 저장
-      </div>
-      <input id="cfg-apiKey" placeholder="apiKey" />
-      <input id="cfg-projectId" placeholder="projectId" />
-      <input id="cfg-appId" placeholder="appId" />
-      <button class="setup-btn" onclick="saveConfig()">저장하고 시작하기</button>
-    </div>
-  </div>
-
   <div id="main-section" style="display:none;">
     <div class="mode-tabs" id="mode-tabs">
       <button class="mode-tab filmmaker active" id="tab-filmmaker" onclick="setMode('filmmaker')">
@@ -229,97 +211,87 @@
 </div>
 
 <script type="module">
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
-import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+// ── 데이터 서버 (구글 시트 + Apps Script) ──────────────
+// Apps Script 웹 앱 배포 URL을 여기에 넣는다
+const API_URL = 'PASTE_APPS_SCRIPT_URL_HERE';
 
 const FMS = ['전기호 vivid film', '김기훈 kihoonphoto', '배상현 nowfilm', '김형태 h film', '김대현 arcticfoxxi'];
 
-// URL 파라미터로 접근 권한 결정
-const PW_MAP = {
-  'vivid':  '전기호 vivid film',
-  'kihoon': '김기훈 kihoonphoto',
-  'now':    '배상현 nowfilm',
-  'hfilm':  '김형태 h film',
-  'arctic': '김대현 arcticfoxxi',
-  'admin':  'admin'
-};
+// 비밀번호 확인은 서버(Apps Script)에서 한다. 주소의 ?pw= 값만 서버로 보낸다
 const urlPw = new URLSearchParams(location.search).get('pw') || '';
-const myFM = PW_MAP[urlPw] || null; // null = 라이더
-const isAdmin = myFM === 'admin';
-const isFilmmaker = myFM && !isAdmin;
+let myFM = null;          // 서버가 알려주는 필르머 이름 (라이더면 null)
+let isAdmin = false;
+let isFilmmaker = false;
+let roleReady = false;
 
-let mode = (isFilmmaker || isAdmin) ? 'filmmaker' : 'rider';
-let selFM = isFilmmaker ? myFM : FMS[0];
+let mode = 'rider';
+let selFM = FMS[0];
 let fmY = 2026, fmM = 11, ovY = 2026, ovM = 11;
 let openSlots = {}, bookings = {};
-let db = null;
 
-// ── Config ──────────────────────────────────────────
-function loadConfig() {
-  try { return JSON.parse(localStorage.getItem('fb_config')); } catch { return null; }
+async function api(action, data = {}) {
+  // text/plain 으로 보내야 Apps Script가 CORS 사전요청 없이 받는다
+  const res = await fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action, pw: urlPw, ...data }),
+  });
+  const out = await res.json();
+  if (!out.ok) throw new Error(out.error || 'unknown');
+  return out;
 }
 
-window.saveConfig = function() {
-  const apiKey = document.getElementById('cfg-apiKey').value.trim();
-  const projectId = document.getElementById('cfg-projectId').value.trim();
-  const appId = document.getElementById('cfg-appId').value.trim();
-  if (!apiKey || !projectId || !appId) { showToast('모든 항목을 입력해 주세요'); return; }
-  localStorage.setItem('fb_config', JSON.stringify({ apiKey, projectId, appId }));
-  initFirebase({ apiKey, projectId, appId });
+const ERROR_TEXT = {
+  forbidden: '권한이 없어요',
+  already_booked: '이미 예약된 시간이에요',
+  slot_closed: '신청이 닫힌 시간이에요',
+  missing_fields: '이름과 전화번호를 입력해 주세요',
+};
+
+function showLoadError(msg) {
+  const overlay = document.getElementById('loading-overlay');
+  overlay.style.display = 'flex';
+  overlay.innerHTML = '<div style="max-width:320px;text-align:center;line-height:1.6;padding:24px">'
+    + '<div style="font-weight:700;margin-bottom:8px">데이터를 불러오지 못했어요</div>'
+    + '<div style="font-size:14px;opacity:.8">' + msg + '</div></div>';
 }
 
-function initFirebase(cfg) {
-  document.getElementById('setup-section').style.display = 'none';
-  document.getElementById('loading-overlay').style.display = 'flex';
-  try {
-    const app = initializeApp({
-      apiKey: cfg.apiKey,
-      authDomain: `${cfg.projectId}.firebaseapp.com`,
-      projectId: cfg.projectId,
-      storageBucket: `${cfg.projectId}.appspot.com`,
-      appId: cfg.appId
-    });
-    db = getFirestore(app);
-    subscribeData();
-  } catch(e) {
-    document.getElementById('loading-overlay').style.display = 'none';
-    document.getElementById('setup-section').style.display = 'block';
-    showToast('Firebase 연결 실패. 설정값을 확인해 주세요.');
-    localStorage.removeItem('fb_config');
-  }
-}
-
-function subscribeData() {
-  // 데이터 요청이 실패하면 무한 로딩 대신 원인을 보여준다
-  const onFail = (err) => {
-    console.error('Firestore 오류:', err);
-    const code = err && err.code ? err.code : 'unknown';
-    const hint = code === 'permission-denied'
-      ? 'Firebase 보안 규칙이 막혀 있어요. Firebase 콘솔 > Firestore > 규칙에서 접근을 허용해 주세요.'
-      : '네트워크나 Firebase 설정을 확인해 주세요.';
-    const overlay = document.getElementById('loading-overlay');
-    overlay.style.display = 'flex';
-    overlay.innerHTML = '<div style="max-width:320px;text-align:center;line-height:1.6;padding:24px">'
-      + '<div style="font-weight:700;margin-bottom:8px">데이터를 불러오지 못했어요</div>'
-      + '<div style="font-size:14px;opacity:.8">' + hint + '</div>'
-      + '<div style="font-size:12px;opacity:.5;margin-top:8px">오류 코드: ' + code + '</div></div>';
-  };
-
-  // openSlots
-  onSnapshot(collection(db, 'openSlots'), snap => {
-    openSlots = {};
-    snap.forEach(d => { openSlots[d.id] = true; });
-    renderAll();
-  }, onFail);
-  // bookings
-  onSnapshot(collection(db, 'bookings'), snap => {
-    bookings = {};
-    snap.forEach(d => { bookings[d.id] = d.data(); });
+async function loadData() {
+  const out = await api('list');
+  openSlots = {};
+  out.openSlots.forEach(k => { openSlots[k] = true; });
+  bookings = out.bookings;
+  if (!roleReady) {
+    isAdmin = out.role === 'admin';
+    isFilmmaker = out.role === 'filmmaker';
+    myFM = isFilmmaker ? out.fm : (isAdmin ? 'admin' : null);
+    mode = (isFilmmaker || isAdmin) ? 'filmmaker' : 'rider';
+    selFM = isFilmmaker ? myFM : FMS[0];
+    roleReady = true;
     renderAll();
     document.getElementById('loading-overlay').style.display = 'none';
     document.getElementById('main-section').style.display = 'block';
     applyRoleUI();
-  }, onFail);
+  } else {
+    renderAll();
+  }
+}
+
+async function start() {
+  if (!API_URL.startsWith('https://script.google.com/')) {
+    showLoadError('Apps Script 웹 앱 주소(API_URL)가 아직 설정되지 않았어요.');
+    return;
+  }
+  try {
+    await loadData();
+  } catch (e) {
+    console.error(e);
+    showLoadError('잠시 후 다시 시도해 주세요. (' + e.message + ')');
+    return;
+  }
+  // 다른 사람이 바꾼 내용을 20초마다 다시 불러온다 (화면을 보고 있을 때만)
+  setInterval(() => { if (!document.hidden) loadData().catch(console.error); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadData().catch(console.error); });
 }
 
 function applyRoleUI() {
@@ -469,11 +441,16 @@ window.toggleSlot = async function(fm, ds, t) {
   const k = sk(fm, ds, t);
   if (bookings[k]) { toggling = false; fmBooked(fm, ds, t); return; }
   toggling = false;
-  if (openSlots[k]) {
-    await deleteDoc(doc(db, 'openSlots', k));
-  } else {
-    await setDoc(doc(db, 'openSlots', k), { fm, date: ds, time: t });
+  // 화면을 먼저 바꾸고, 서버 결과로 다시 맞춘다
+  const wasOpen = !!openSlots[k];
+  if (wasOpen) delete openSlots[k]; else openSlots[k] = true;
+  renderAll();
+  try {
+    await api('toggleSlot', { fm, date: ds, time: t });
+  } catch (e) {
+    showToast(ERROR_TEXT[e.message] || '저장하지 못했어요');
   }
+  loadData().catch(console.error);
 }
 
 window.fmBooked = function(fm, ds, t) {
@@ -492,9 +469,14 @@ window.fmBooked = function(fm, ds, t) {
 }
 
 window.cancelBook = async function(fm, ds, t) {
-  await deleteDoc(doc(db, 'bookings', sk(fm, ds, t)));
-  closeModal();
-  showToast('예약이 취소됐어요');
+  try {
+    await api('cancel', { fm, date: ds, time: t });
+    closeModal();
+    showToast('예약이 취소됐어요');
+  } catch (e) {
+    showToast(ERROR_TEXT[e.message] || '취소하지 못했어요');
+  }
+  loadData().catch(console.error);
 }
 
 window.riderBook = function(fm, ds, t) {
@@ -515,9 +497,17 @@ window.confirmBook = async function(fm, ds, t) {
   const name = nameEl ? nameEl.value.trim() : '', phone = phoneEl ? phoneEl.value.trim() : '';
   if (!name) { if (nameEl) nameEl.style.borderColor = 'var(--red)'; return; }
   if (!phone) { if (phoneEl) phoneEl.style.borderColor = 'var(--red)'; return; }
-  await setDoc(doc(db, 'bookings', sk(fm, ds, t)), { name, phone, fm, date: ds, time: t });
-  closeModal();
-  showToast('신청 완료!');
+  const btn = document.querySelector('.btn-success');
+  if (btn) { btn.disabled = true; btn.textContent = '신청 중...'; }
+  try {
+    await api('book', { fm, date: ds, time: t, name, phone });
+    closeModal();
+    showToast('신청 완료!');
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '신청'; }
+    showToast(ERROR_TEXT[e.message] || '신청하지 못했어요');
+  }
+  loadData().catch(console.error);
 }
 
 // ── Modal ──────────────────────────────────────────
@@ -544,11 +534,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter') { const b = document.querySelector('.btn-success'); if (b) b.click(); }
 });
 
-initFirebase({
-  apiKey: 'AIzaSyBshemNshaOuXozUstoYgXGS1Nt7QRG5Nc',
-  projectId: 'schedule-cal-a8b0c',
-  appId: '1:815852290879:web:b29c23428761705cb7c98a'
-});
+start();
 </script>
 </body>
 </html>
