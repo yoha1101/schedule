@@ -226,7 +226,10 @@ let roleReady = false;
 
 let mode = 'rider';
 let selFM = FMS[0];
-let fmY = 2026, fmM = 11, ovY = 2026, ovM = 11;
+// 처음에는 이번 달을 보여준다 (시즌 범위 밖이면 가장 가까운 시즌 달로)
+const _now = new Date();
+let fmY = _now.getFullYear(), fmM = _now.getMonth() + 1;
+let ovY = fmY, ovM = fmM;
 let openSlots = {}, bookings = {}, resorts = {};
 let lastResort = '';
 try { lastResort = localStorage.getItem('lastResort') || ''; } catch (e) {}
@@ -339,6 +342,9 @@ window.changeMonth = function(dir, ctx) {
     [ovY, ovM] = clamp(ovY, ovM); renderOverview();
   }
 }
+
+[fmY, fmM] = clamp(fmY, fmM);
+[ovY, ovM] = clamp(ovY, ovM);
 
 // ── Calendar Builder ───────────────────────────────
 function buildCal(y, m, cellFn) {
