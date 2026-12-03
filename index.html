@@ -290,12 +290,27 @@ function initFirebase(cfg) {
 }
 
 function subscribeData() {
+  // 데이터 요청이 실패하면 무한 로딩 대신 원인을 보여준다
+  const onFail = (err) => {
+    console.error('Firestore 오류:', err);
+    const code = err && err.code ? err.code : 'unknown';
+    const hint = code === 'permission-denied'
+      ? 'Firebase 보안 규칙이 막혀 있어요. Firebase 콘솔 > Firestore > 규칙에서 접근을 허용해 주세요.'
+      : '네트워크나 Firebase 설정을 확인해 주세요.';
+    const overlay = document.getElementById('loading-overlay');
+    overlay.style.display = 'flex';
+    overlay.innerHTML = '<div style="max-width:320px;text-align:center;line-height:1.6;padding:24px">'
+      + '<div style="font-weight:700;margin-bottom:8px">데이터를 불러오지 못했어요</div>'
+      + '<div style="font-size:14px;opacity:.8">' + hint + '</div>'
+      + '<div style="font-size:12px;opacity:.5;margin-top:8px">오류 코드: ' + code + '</div></div>';
+  };
+
   // openSlots
   onSnapshot(collection(db, 'openSlots'), snap => {
     openSlots = {};
     snap.forEach(d => { openSlots[d.id] = true; });
     renderAll();
-  });
+  }, onFail);
   // bookings
   onSnapshot(collection(db, 'bookings'), snap => {
     bookings = {};
@@ -304,7 +319,7 @@ function subscribeData() {
     document.getElementById('loading-overlay').style.display = 'none';
     document.getElementById('main-section').style.display = 'block';
     applyRoleUI();
-  });
+  }, onFail);
 }
 
 function applyRoleUI() {
